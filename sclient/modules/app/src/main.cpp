@@ -16,6 +16,8 @@
 
 #include "sclient/base/MonotonicClock.h"
 #include "sclient/control/ControlClient.h"
+#include "sclient/playback/KeyframeRequestPolicy.h"
+#include "sclient/playback/StreamGapDetector.h"
 #include "sclient/transport/protocol/StreamProtocol.h"
 #include "sclient/transport/udp/UdpReceiver.h"
 #include "sclient/decoding/VideoDecoder.h"
@@ -187,6 +189,11 @@ int main(int argc, char **argv) {
     int decodedWidth = 0;
     int decodedHeight = 0;
     bool decodeWarningShown = false;
+    // 断档重同步：序号不连续说明参考链已断，解码器必须清空重来，
+    // 并且在拿到下一个关键帧之前不要再喂普通帧——硬解出来就是花屏。
+    sclient::playback::StreamGapDetector gapDetector;
+    sclient::playback::KeyframeRequestPolicy keyframePolicy;
+    bool resyncing = false;
     std::uint64_t lastLeaseNs = sclient::base::monotonicNowNs();
     std::uint64_t lastStatsNs = lastLeaseNs;
     std::uint64_t framesAtLastStats = 0;
@@ -199,10 +206,30 @@ int main(int argc, char **argv) {
         if (receiver.receiveFrame(&frame, 100, &error)) {
             ++frames;
             bytes += frame.m_payload.size();
-            if ((frame.m_metadata.m_frameFlags & 1U) != 0) {
+            const bool isKeyframe = (frame.m_metadata.m_frameFlags & 1U) != 0;
+            if (isKeyframe) {
                 ++keyframes;
             }
-            if (decodeEnabled) {
+            // 断档判定与重同步。跳帧的代价远高于等一次重传，所以这里
+            // 主动要关键帧，而不是硬着头皮解下去。
+            const auto gap = gapDetector.observe(frame.m_metadata.m_frameSequence);
+            if (gap.m_gap) {
+                resyncing = true;
+                decoder.reset();
+                const std::uint64_t gapNowNs = sclient::base::monotonicNowNs();
+                if (keyframePolicy.shouldRequest(gapNowNs)) {
+                    keyframePolicy.markRequested(gapNowNs);
+                    sclient::control::ControlResponse keyframeResponse;
+                    control.execute("KEYFRAME session=" + sessionId, &keyframeResponse,
+                                    2000, nullptr);
+                }
+            }
+            if (resyncing && isKeyframe) {
+                // 关键帧到了，参考链可以重新建立。
+                resyncing = false;
+            }
+
+            if (decodeEnabled && !resyncing) {
                 std::vector<sclient::decoding::DecodedFrame> decodedOutput;
                 std::string decodeError;
                 if (decoder.decodePacket(frame.m_payload.data(), frame.m_payload.size(),
@@ -246,9 +273,10 @@ int main(int argc, char **argv) {
                         static_cast<unsigned long long>(assemblerStats.m_duplicateFragments),
                         static_cast<unsigned long long>(assemblerStats.m_invalidFragments));
             if (decodeEnabled) {
-                std::printf(" decoded=%llu res=%dx%d decode_err=%d",
+                std::printf(" decoded=%llu res=%dx%d decode_err=%d gaps=%llu",
                             static_cast<unsigned long long>(decodedFrames),
-                            decodedWidth, decodedHeight, decoder.decodeErrorCount());
+                            decodedWidth, decodedHeight, decoder.decodeErrorCount(),
+                        static_cast<unsigned long long>(gapDetector.gapCount()));
             }
             std::printf("\n");
             std::fflush(stdout);
