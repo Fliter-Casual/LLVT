@@ -21,6 +21,8 @@
 #include "sclient/base/MonotonicClock.h"
 #include "sclient/control/ControlClient.h"
 #include "sclient/decoding/VideoDecoder.h"
+#include "sclient/playback/KeyframeRequestPolicy.h"
+#include "sclient/playback/StreamGapDetector.h"
 #include "sclient/rendering/Renderer.h"
 #include "sclient/transport/protocol/StreamProtocol.h"
 #include "sclient/transport/udp/UdpReceiver.h"
@@ -143,6 +145,11 @@ int runGuiClient(const GuiOptions &options) {
     std::uint64_t receivedFrames = 0;
     std::uint64_t decodedFrames = 0;
     std::vector<decoding::DecodedFrame> decodedOutput;
+    // 断档后先清参考链、等关键帧再继续解：花屏看起来像系统坏了，
+    // 停帧只是短暂的卡顿。
+    playback::StreamGapDetector gapDetector;
+    playback::KeyframeRequestPolicy keyframePolicy;
+    bool resyncing = false;
 
     QTimer frameTimer;
     QObject::connect(&frameTimer, &QTimer::timeout, [&]() {
@@ -153,6 +160,29 @@ int runGuiClient(const GuiOptions &options) {
             return;
         }
         ++receivedFrames;
+
+        // 处理断档情况
+        const bool isKeyframe = (frame.m_metadata.m_frameFlags & 1U) != 0;
+        const auto gap = gapDetector.observe(frame.m_metadata.m_frameSequence);
+        if (gap.m_gap) {
+            resyncing = true;
+            decoder.reset();
+            const std::uint64_t gapNowNs = base::monotonicNowNs();
+            if (keyframePolicy.shouldRequest(gapNowNs)) {
+                keyframePolicy.markRequested(gapNowNs);
+                control::ControlResponse keyframeResponse;
+                control.execute("KEYFRAME session=" + options.m_sessionId,
+                                &keyframeResponse, 2000, nullptr);
+            }
+        }
+        if (resyncing && isKeyframe) {
+            resyncing = false;
+        }
+        if (resyncing) {
+            // 等关键帧期间不喂解码器：硬解出来的只会是花屏。
+            return;
+        }
+
         decodedOutput.clear();
         if (!decoder.decodePacket(frame.m_payload.data(), frame.m_payload.size(),
                                   &decodedOutput, nullptr)) {
