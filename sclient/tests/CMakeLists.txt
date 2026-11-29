@@ -26,3 +26,6 @@ add_client_unit_test(ControlClientTest.cpp control_client_test
 set_tests_properties(control_client_test PROPERTIES TIMEOUT 60)
 add_client_unit_test(VideoDecoderTest.cpp video_decoder_test
         "unit;decoding" sclient::decoding)
+
+add_client_unit_test(GapDetectionTest.cpp gap_detection_test
+        "unit;playback" sclient::playback)

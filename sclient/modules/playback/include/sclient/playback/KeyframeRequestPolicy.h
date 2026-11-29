@@ -14,14 +14,11 @@
 namespace sclient {
 namespace playback {
 
-// 为什么需要冷却：一次丢包风暴里几十帧会同时"断档"，逐个请求会把控制
-// 通道刷爆，而且服务端按 500ms 冷却才真正出一个 IDR——多发无益。
 class KeyframeRequestPolicy {
 public:
     struct Limits {
         std::uint64_t m_minCooldownNs = 300ULL * 1000ULL * 1000ULL;
         std::uint64_t m_maxCooldownNs = 1500ULL * 1000ULL * 1000ULL;
-        // RTT 未知时直接取上限：链路状况不明时保守一点。
         std::uint64_t m_unknownRttCooldownNs = 1500ULL * 1000ULL * 1000ULL;
     };
 
@@ -31,12 +28,10 @@ public:
     // 0 表示未知。
     void setRttNs(std::uint64_t rttNs) { m_rttNs = rttNs; }
 
-    // 冷却时长：未知 RTT 用固定值；已知时 2×RTT + 200ms，夹在上下限之间。
     std::uint64_t cooldownNs() const;
 
     bool shouldRequest(std::uint64_t nowNs) const;
 
-    // 记录一次实际发出的请求。首次请求不受冷却限制。
     void markRequested(std::uint64_t nowNs);
 
     std::uint64_t requestCount() const { return m_requestCount; }

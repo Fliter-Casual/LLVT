@@ -17,7 +17,7 @@ namespace playback {
 class StreamGapDetector {
 public:
     struct Observation {
-        bool m_gap = false;              /**< 参考链是否断开 */
+        bool m_gap = false;                /**< 参考链是否断开 */
         std::uint64_t m_skippedFrames = 0; /**< 向前跳过的帧数；倒退时为 0 */
     };
 

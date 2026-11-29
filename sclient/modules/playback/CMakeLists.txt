@@ -1,6 +1,4 @@
 # playback：播放编排。当前先放断档检测与关键帧请求策略两个纯逻辑类。
-#
-# 收流/解码/渲染的线程编排（ReceiveLoop/DecodeLoop）等需要时再加。
 add_library(sclient_playback STATIC
     src/StreamGapDetector.cpp
     src/KeyframeRequestPolicy.cpp
